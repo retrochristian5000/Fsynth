@@ -2715,7 +2715,7 @@ new_fluid_midi_parser(void)
         return NULL;
     }
 
-    parser->status = 0; /* As long as the status is 0, the parser won't do anything -> no need to initialize all the fields. */
+    memset(parser, 0, sizeof(*parser));
     return parser;
 }
 
@@ -2751,8 +2751,16 @@ fluid_midi_parser_parse(fluid_midi_parser_t *parser, unsigned char c)
      * of another message. */
     if(c >= 0xF8)
     {
+        memset(&parser->event, 0, sizeof(parser->event));
         parser->event.type = c;
-        parser->status = 0; /* clear the status */
+        /* Timing clock, active sensing and other real-time bytes may
+         * interrupt a channel message or SysEx without changing it.
+         * Retain the existing explicit System Reset resync behavior. */
+        if(c == MIDI_SYSTEM_RESET)
+        {
+            parser->status = 0;
+            parser->nr_bytes = 0;
+        }
         return &parser->event;
     }
 
@@ -2834,7 +2842,7 @@ fluid_midi_parser_parse(fluid_midi_parser_t *parser, unsigned char c)
     case PROGRAM_CHANGE:
     case CHANNEL_PRESSURE:
         parser->event.param1 = parser->data[0]; /* For example key number */
-        parser->event.param2 = parser->data[1]; /* For example velocity */
+        parser->event.param2 = parser->nr_bytes_total == 2 ? parser->data[1] : 0;
         break;
 
     case PITCH_BEND:
@@ -2847,6 +2855,72 @@ fluid_midi_parser_parse(fluid_midi_parser_t *parser, unsigned char c)
     }
 
     return &parser->event;
+}
+
+/*
+ * The bounded parser remains private. Expose only a synth-oriented stream
+ * so consumers never depend on its event storage or internal layout.
+ */
+struct _fluid_midi_stream_t
+{
+    fluid_synth_t *synth;
+    fluid_midi_parser_t *parser;
+};
+
+fluid_midi_stream_t *
+new_fluid_midi_stream(fluid_synth_t *synth)
+{
+    fluid_midi_stream_t *stream;
+
+    fluid_return_val_if_fail(synth != NULL, NULL);
+    stream = FLUID_NEW(fluid_midi_stream_t);
+    if(stream == NULL)
+    {
+        return NULL;
+    }
+
+    stream->parser = new_fluid_midi_parser();
+    if(stream->parser == NULL)
+    {
+        FLUID_FREE(stream);
+        return NULL;
+    }
+
+    stream->synth = synth;
+    return stream;
+}
+
+void
+delete_fluid_midi_stream(fluid_midi_stream_t *stream)
+{
+    if(stream != NULL)
+    {
+        delete_fluid_midi_parser(stream->parser);
+        FLUID_FREE(stream);
+    }
+}
+
+void
+fluid_midi_stream_reset(fluid_midi_stream_t *stream)
+{
+    fluid_return_if_fail(stream != NULL);
+    memset(stream->parser, 0, sizeof(*stream->parser));
+}
+
+int
+fluid_midi_stream_write(fluid_midi_stream_t *stream, unsigned char byte)
+{
+    fluid_midi_event_t *event;
+
+    fluid_return_val_if_fail(stream != NULL, FLUID_FAILED);
+    event = fluid_midi_parser_parse(stream->parser, byte);
+    if(event == NULL || (event->type >= MIDI_SYNC &&
+                         event->type != MIDI_SYSTEM_RESET))
+    {
+        return FLUID_OK;
+    }
+
+    return fluid_synth_handle_midi_event(stream->synth, event);
 }
 
 /* Purpose:

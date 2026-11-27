@@ -57,6 +57,31 @@ extern "C" {
 typedef int (*handle_midi_event_func_t)(void *data, fluid_midi_event_t *event);
 
 /**
+ * @defgroup midi_stream Embedded MIDI stream
+ * @ingroup midi_input
+ *
+ * Fork extension for a host-driven MIDI byte stream. No audio driver,
+ * MIDI driver or worker thread is created. The caller serializes calls
+ * and supplies bytes in emulated time order. The synthesizer is borrowed
+ * and must outlive the stream. SysEx is bounded to 1024 payload bytes;
+ * oversized messages are discarded rather than truncated and delivered.
+ * System common and real-time messages other than System Reset are ignored
+ * by the synthesizer stream. The input timing is owned by the caller.
+ * @{
+ */
+/** Allocate a stream for an existing synthesizer, or return NULL. */
+FLUIDSYNTH_API fluid_midi_stream_t *new_fluid_midi_stream(fluid_synth_t *synth);
+/** Release the stream without destroying the borrowed synthesizer. */
+FLUIDSYNTH_API void delete_fluid_midi_stream(fluid_midi_stream_t *stream);
+/** Discard partial input and running status without resetting voices. */
+FLUIDSYNTH_API void fluid_midi_stream_reset(fluid_midi_stream_t *stream);
+/** Consume one byte; return FLUID_OK for partial/ignored input or the
+ * result of dispatching a complete supported message to the synthesizer. */
+FLUIDSYNTH_API int fluid_midi_stream_write(fluid_midi_stream_t *stream,
+                                          unsigned char byte);
+/** @} */
+
+/**
  * Generic callback function fired once by MIDI tick change.
  *
  * @param data User defined data pointer
